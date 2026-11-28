@@ -1,6 +1,7 @@
 // 构建：
 //   node build.mjs          按 model/hand.bin、model/print.bin 的网络尺寸各编译一个 WASM（尺寸是编译期常量，最快）
-//   node build.mjs --html   另外把页面 + JS + 两个模型 + WASM + 示例图内联成单文件 dist/index.html
+//   node build.mjs --html   另外把 page.html + JS + 两个模型 + WASM + 示例图内联成单文件 index.html
+//                           （网站首页就是它：只有一个请求、离线可用；开发时打开 page.html，按模块加载 src/）
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,12 +33,12 @@ if (process.argv.includes('--html')) {
     .replace(/^import .*$/mg, '').replace(/^export (async function|function|class|const|let)/mg, '$1');
   const js = ['numerals.js', 'nn.js', 'engine.js', 'app.js'].map(strip).join('\n');
   const b64 = b => b.toString('base64');
-  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
+  const html = fs.readFileSync(path.join(root, 'page.html'), 'utf8')
     .replace('<script type="module" src="src/app.js"></script>', () =>
       `<script>\nconst HAND_B64="${b64(hand.bin)}";\nconst PRINT_B64="${b64(print.bin)}";\n` +
       `const HAND_WASM_B64="${b64(hand.wasm)}";\nconst PRINT_WASM_B64="${b64(print.wasm)}";\n` +
       `const DEMO_B64="${b64(fs.readFileSync(path.join(root, 'test/demo.jpg')))}";\n${js}\n</script>`);
-  fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'dist/index.html'), html);
-  console.log('dist/index.html', (html.length / 1024).toFixed(0), 'KB');
+  if (html.includes('src="src/app.js"')) throw new Error('page.html 里没找到要替换的 <script> 标签');
+  fs.writeFileSync(path.join(root, 'index.html'), html);
+  console.log('index.html', (html.length / 1024).toFixed(0), 'KB');
 }

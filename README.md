@@ -11,7 +11,8 @@
 
 ## 用法
 
-- 直接打开 `dist/index.html`（单文件，模型和 WASM 都内联了，离线可用），或者本地起服务：`node tools/serve.mjs 8799` 后访问 `http://localhost:8799`。
+- 在线版：**https://vibetool.github.io/photo-grader/**（手机打开就能用摄像头）。
+- 本地：直接打开 `index.html`（单文件，模型和 WASM 都内联了，离线可用）；开发时 `node tools/serve.mjs 8799` 后访问 `http://localhost:8799/page.html`（按模块加载 `src/`，改完刷新即可）。
 - **打开摄像头**：一个按钮直接进入实时取景（第一次会弹“允许使用摄像头”），对准作业点“拍下批改”（点画面也行）；批改完点“再拍一张”回到取景。手机上默认用后置摄像头，有多个摄像头时可“切换镜头”。
   - 浏览器只允许在 **https 或 localhost** 下打开摄像头；用 `file://` 或局域网 http 地址打开时请用“拍照 / 选图”（手机上会让你选“拍照”或“照片图库”）。
 - “生成练习卷”会随机出 10 道 A/B 交替的题并调起打印。
@@ -61,7 +62,8 @@
 ## 目录
 
 ```
-index.html          页面（开发版，按模块加载 src/ 和 model/；GitHub Pages 直接用它）
+index.html          单文件成品（node build.mjs --html 生成，GitHub Pages 首页）
+page.html           页面模板 / 开发版（按模块加载 src/ 和 model/）
 src/app.js          界面：读照片、画 ✓/✗、结果列表、练习卷
 src/engine.js       判题引擎（找横线、分题型、取 ROI、连通域、切分、DP 解码、对齐判定）
 src/numerals.js     读数规则：数字 → 规范读法（含可接受写法），汉字 → 数字
@@ -70,7 +72,7 @@ model/              hand.bin / print.bin 权重，hand.wasm / print.wasm
 train/              数据准备（prep_data.py、casia_extract.py）和训练（train.py，PyTorch/MPS）
 test/synth_pages.py 合成测试照片：印刷题目 + 未参与训练的书写者的真实手写 + 模拟手机拍照
 test/run.mjs        自动评测（检出率、题目识别率、判定准确率、误判、每题耗时）
-build.mjs           编译 WASM；--html 打包成 dist/index.html
+build.mjs           编译 WASM；--html 打包成 index.html
 ```
 
 ## 重新训练 / 评测
@@ -79,7 +81,7 @@ build.mjs           编译 WASM；--html 打包成 dist/index.html
 cd train && python3 prep_data.py && python3 train.py --epochs 16 --c1 16 --c2 32 --h 96 --out ../model/hand3/chars.bin
 python3 test/synth_pages.py 30 1          # 生成 30 张测试照片到 test/pages
 node test/run.mjs pages                   # 评测
-node build.mjs --html                     # 打包
+node build.mjs --html                     # 打包成 index.html（改了 src/ 或 page.html 都要重新打包再提交）
 ```
 
 ## 数据许可

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="format-detection" content="telephone=no">
+<title>拍照批改</title>
+<style>
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1da;
+  --ok: #1f8a4c; --ok-bg: #e6f4ec; --bad: #c8362d; --bad-bg: #fbe9e7; --warn: #b26b00; --warn-bg: #fdf2dc;
+  --accent: #2f5bd3; --accent-ink: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615; --panel: #201f1d; --ink: #ecebe6; --muted: #a09e97; --line: #34332f;
+    --ok: #4cc27e; --ok-bg: #173323; --bad: #ff6b5f; --bad-bg: #3a1c19; --warn: #f0b341; --warn-bg: #352a14;
+    --accent: #6d8fff; --accent-ink: #0d0d0c;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+header { padding: 20px 16px 8px; max-width: 1100px; margin: 0 auto; }
+h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: .5px; }
+.sub { color: var(--muted); font-size: 13px; }
+main { max-width: 1100px; margin: 0 auto; padding: 8px 16px 40px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+.vh { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+button, .btn { touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-appearance: none; appearance: none; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 9px 14px; border-radius: 8px; font: inherit; cursor: pointer; }
+button.primary, .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+label.chk { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; margin-left: 4px; }
+.grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+#view { width: 100%; height: auto; display: block; border-radius: 8px; background: var(--bg); }
+.empty { color: var(--muted); text-align: center; padding: 60px 12px; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.stat { background: var(--bg); border-radius: 8px; padding: 6px 10px; font-size: 13px; color: var(--muted); }
+.stat b { color: var(--ink); font-size: 16px; margin-right: 2px; font-variant-numeric: tabular-nums; }
+.q { border-top: 1px solid var(--line); padding: 9px 2px; display: grid; grid-template-columns: 34px 1fr; gap: 8px; }
+.q:first-child { border-top: 0; }
+.mark { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 17px; }
+.mark.ok { background: var(--ok-bg); color: var(--ok); }
+.mark.bad { background: var(--bad-bg); color: var(--bad); }
+.qline { font-size: 14px; }
+.qline .tag { display: inline-block; font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-right: 6px; }
+.kv { font-size: 13px; color: var(--muted); margin-top: 2px; word-break: break-all; }
+.kv span { color: var(--ink); }
+.kv .wrong { color: var(--bad); }
+.ms { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); float: right; }
+.flag { display: inline-block; font-size: 11px; color: var(--warn); background: var(--warn-bg); border-radius: 4px; padding: 0 5px; margin-left: 6px; }
+.busy { color: var(--muted); font-size: 13px; }
+.help { margin-top: 16px; color: var(--muted); font-size: 13px; }
+/* 摄像头取景 */
+#camBox { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
+#video { display: block; width: 100%; max-height: calc(100vh - 90px); max-height: calc(100dvh - 90px); object-fit: contain; background: #000; }
+#camBox .guide { position: absolute; left: 6%; right: 6%; top: 8%; bottom: 16%; border: 2px dashed rgba(255,255,255,.55); border-radius: 10px; pointer-events: none; }
+#camBox .tip { position: absolute; left: 0; right: 0; top: 10px; text-align: center; color: #fff; font-size: 13px; text-shadow: 0 1px 3px rgba(0,0,0,.8); pointer-events: none; }
+/* 快门叠在画面底部，手机上不用滚动就按得到 */
+#shoot { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: #fff; color: #111; border: 4px solid rgba(255,255,255,.45); background-clip: padding-box; border-radius: 999px; padding: 12px 26px; font-size: 16px; font-weight: 700; box-shadow: 0 2px 10px rgba(0,0,0,.45); }
+#shoot:active { transform: translateX(-50%) scale(.96); }
+.cambar { justify-content: center; margin: 10px 0 2px; }
+.cambar .primary { min-width: 9em; font-size: 16px; padding: 11px 18px; }
+.help code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+/* 练习卷 */
+#sheet { display: none; }
+.sheet-page { background: #fff; color: #000; padding: 18mm 16mm; max-width: 210mm; margin: 0 auto; font-family: "Songti SC", "SimSun", serif; font-size: 20px; }
+.sheet-page h2 { font-size: 24px; margin: 0 0 18px; }
+.sheet-page .row { margin: 0 0 30px; line-height: 1.5; }
+.sheet-page .u { display: inline-block; border-bottom: 2px solid #000; min-width: 12em; height: 1.6em; vertical-align: -0.35em; margin-left: .4em; }
+.sheet-page .b-line { display: block; border-bottom: 2px solid #000; height: 2.1em; width: 12em; margin: 0 0 0 1.4em; }
+@media print {
+  body > header, body > main { display: none !important; }
+  #sheet { display: block !important; }
+  .sheet-page { padding: 0; max-width: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>拍照批改 · 读数与写数</h1>
+  <div class="sub">A 题型：数字后写“读作 ____”，横线上写汉字读法；B 题型：一行汉字数字，下面横线上写阿拉伯数字。</div>
+</header>
+<main>
+  <div class="bar">
+    <button id="camOpen" class="primary">打开摄像头</button>
+    <label class="btn" for="file">拍照 / 选图</label>
+    <input id="file" class="vh" type="file" accept="image/*" tabindex="-1">
+    <button id="demo">用示例图试试</button>
+    <button id="mksheet">生成练习卷</button>
+    <label class="chk"><input id="liang" type="checkbox" checked>“两”可代替“二”（两千、两百）</label>
+    <label class="chk"><input id="lingshi" type="checkbox">“零十”可代替“零一十”</label>
+    <span id="busy" class="busy"></span>
+  </div>
+  <div class="grid">
+    <div class="card">
+      <div id="camBox" hidden><video id="video" playsinline muted autoplay></video><div class="guide"></div><div class="tip">把题目和横线都框进来，尽量正对纸面</div><button id="shoot">拍下批改</button></div>
+      <canvas id="view" hidden></canvas>
+      <div id="placeholder" class="empty">点“打开摄像头”对准作业拍一张，或者点“用示例图试试”</div>
+      <div id="camBar" class="bar cambar" hidden>
+        <button id="retake" class="primary" hidden>再拍一张</button>
+        <button id="flip" hidden>切换镜头</button>
+        <button id="camClose">关闭摄像头</button>
+      </div>
+    </div>
+    <div class="card">
+      <div id="stats" class="stats"></div>
+      <div id="list"><div class="empty">批改结果会显示在这里</div></div>
+    </div>
+  </div>
+  <div class="help">
+    拍照建议：整页或几道题都可以，尽量正对纸面、光线均匀；横线要拍进去（程序靠横线找题）。
+    “打开摄像头”第一次会请求摄像头权限，点“允许”即可；页面需要用 https 或本机地址打开才能用摄像头，否则请用“拍照 / 选图”（手机上会调起系统相机）。
+    绿框/红框是识别出的每个手写字。“字迹潦草，建议复核”：逐字识别和标准答案不完全一致，但整体最可能就是标准答案，按“对”处理；“题目没认准”：印刷题目有字识别把握不大，请核对题目一栏。
+  </div>
+</main>
+<div id="sheet"></div>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
