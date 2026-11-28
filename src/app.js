@@ -26,11 +26,19 @@ async function init() {
   // 手写、印刷各一个模型，各自一份 WASM（网络尺寸编译进去了）
   const hand = await loadClassifier(bufs[0], bufs[2]), print = await loadClassifier(bufs[1], bufs[3]);
   grader = new Grader({ hand, print }, { rules: rules() });
-  // 拿示例作业整页判几遍热身：A/B 两种题型的代码路径都让 JIT 编译好，第一张真照片就不会慢
-  let sample = null;
-  try { const d = await loadImage(await demoBlob()); sample = { gray: d.gray, w: d.w, h: d.h }; } catch (e) { console.warn('示例图热身失败', e); }
-  grader.warmup(sample);
   $('busy').textContent = `模型就绪（${hand.kind === 'wasm-simd' ? 'WASM SIMD' : '纯 JS'}）`;
+  // 后台预热：拿内置示例作业（和它的两个缩放/旋转变体）反复判，让 JIT 把判题代码都编译好，
+  // 第一张真照片的每道题就不会因为“还没优化好”而变慢。每段最多 12ms，不卡界面
+  let sample = null;
+  try { const d = await loadImage(await demoBlob()); sample = { gray: d.gray, w: d.w, h: d.h }; } catch (e) { console.warn('示例图预热失败', e); }
+  const steps = grader.warmupSteps(sample);
+  const tick = () => {
+    const t0 = performance.now();
+    let r;
+    do { r = steps.next(); } while (!r.done && performance.now() - t0 < 12);
+    if (!r.done) setTimeout(tick, 0);
+  };
+  setTimeout(tick, 0);
 }
 
 async function demoBlob() {

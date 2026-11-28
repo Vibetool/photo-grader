@@ -68,18 +68,26 @@ static unsigned char NZ4[H];
 void classify(void) {
   const v128_t zero = wasm_f32x4_splat(0.f);
   // conv1: 24x24x1 → 12x12xC1
+  // 每行先做非零掩码（左右各垫 2 位 0，省掉越界判断）；每个输出位置取 5 行掩码里对应的 5 位，
+  // 用 ctz 按“先行后列”取出非零的输入点——和逐点判断的顺序一样，所以累加顺序不变、结果逐位相同
+  unsigned int rowm[24];
+  for (int y = 0; y < 24; y++) {
+    unsigned int m = 0;
+    for (int x = 0; x < 24; x++) m |= (unsigned int)(IN[y * 24 + x] != 0.f) << (x + 2);
+    rowm[y] = m;
+  }
   for (int oy = 0; oy < 12; oy++)
     for (int ox = 0; ox < 12; ox++) {
       int n = 0;
       for (int ky = 0; ky < 5; ky++) {
         int iy = oy * 2 - 2 + ky;
         if (iy < 0 || iy >= 24) continue;
-        for (int kx = 0; kx < 5; kx++) {
-          int ix = ox * 2 - 2 + kx;
-          if (ix < 0 || ix >= 24) continue;
-          int q = iy * 24 + ix;
-          NZ1[n] = (unsigned short)(((ky * 5 + kx) << 10) | q);
-          n += IN[q] != 0.f;
+        unsigned int m = (rowm[iy] >> (ox * 2)) & 31u;   // 第 kx 位 = 输入 (iy, ox*2-2+kx) 非零
+        while (m) {
+          int kx = __builtin_ctz(m);
+          m &= m - 1;
+          int q = iy * 24 + ox * 2 - 2 + kx;
+          NZ1[n++] = (unsigned short)(((ky * 5 + kx) << 10) | q);
         }
       }
       v128_t acc[C1 / 4];

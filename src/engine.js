@@ -69,22 +69,40 @@ export class Grader {
     this.rx0 = new Int32Array(R); this.rx1 = new Int32Array(R); this.ry = new Int32Array(R);
     this.rpar = new Int32Array(R); this.rcomp = new Int32Array(R); this.rorder = new Int32Array(R); this.rmax = new Uint8Array(R);
     this.colX = new Int32Array(1024); this.colY = new Float64Array(1024);
+    this.thr = { lo: 0.5, hi: 0.5 };
+    this.seg = new Int32Array(3 * 4096);      // classify 收集行程用（不够会自动加倍）       // thresholdRows 的结果（调用方立刻解构，复用安全）
     this.lastCalls = 0;
   }
 
-  // 让 JIT 先把热点函数编译好，避免第一题慢。sample = {gray,w,h}：给一张真实作业照片效果最好
-  // （A/B 两种题型、切分、对齐的代码路径都会走到）；不给就只用一张简单的合成页
-  warmup(sample = null) {
+  // 预热：让 JIT 先把判题要走的函数都编译好，用户的第一张照片就不会慢。
+  // sample = {gray,w,h}：给一张真实作业照片（网页里是内置示例图）。除了它本身，还用它缩放 + 轻微旋转出的
+  // 两个变体再判几轮：V8 记录对象结构时会区分“整数字段”和“小数字段”，示例图里碰巧全是整数的字段，
+  // 换一张照片一出现小数，已经优化好的函数就会作废重编，新照片的前几题要 3~5ms。变体让这些字段在预热时就见过小数。
+  // 这是个生成器：每 yield 一次是一小段（几毫秒到几十毫秒），网页里放在空闲时分段执行；warmup() 一口气跑完。
+  *warmupSteps(sample = null, rounds = 30) {
     for (const clf of new Set([this.clfHand, this.clfPrint])) {
       for (let i = 0; i < 400; i++) clf.crop[i] = (i * 7919) % 5 === 0 ? 1 : 0;
       for (let i = 0; i < 300; i++) clf.runCrop(20, 20);
     }
+    yield;
     const w = 400, h = 300, g = new Uint8Array(w * h).fill(235);
     for (let x = 60; x < 360; x++) for (let t = 0; t < 2; t++) g[(200 + t) * w + x] = 20;
     for (let c = 0; c < 8; c++) for (let y = 165; y < 192; y++) for (let x = 0; x < 3; x++) g[y * w + 80 + c * 30 + x] = 30;
-    for (let r = 0; r < 3; r++) this.gradePage(g, w, h);
-    if (sample) for (let r = 0; r < 4; r++) this.gradePage(sample.gray, sample.w, sample.h);
+    for (let r = 0; r < 3; r++) { this.gradePage(g, w, h); yield; }
+    if (!sample) return;
+    const plan = [[sample, rounds], [null, 0.83, 1.3, 10], [null, 1.17, -0.9, 10]];
+    for (const step of plan) {
+      let img = step[0];
+      if (!img) { img = transformGray(sample, step[1], step[2]); yield; }
+      const R = step[0] ? step[1] : step[3];
+      // 整页预处理不算在每题耗时里，做两遍就够；逐题部分反复判
+      let page = null;
+      for (let r = 0; r < 2; r++) { page = this.preparePage(img.gray, img.w, img.h); yield; }
+      for (let r = 0; r < R; r++) { for (const L of page.lines) this.gradeLine(page, L); yield; }
+    }
   }
+
+  warmup(sample = null, rounds = 30) { for (const _ of this.warmupSteps(sample, rounds)) { /* 一口气跑完 */ } }
 
   // ---------------- 整页 ----------------
   gradePage(gray, w, h) {
@@ -471,14 +489,12 @@ export class Grader {
     const lowMin = Math.max(18, noise + 8);
     let tot = 0;
     for (let i = lowMin; i < 256; i++) tot += hist[i];
-    let hi = 40;
+    let p90 = -1;
     if (tot >= 20) {
-      let a2 = 0, p90 = 255;
+      let a2 = 0; p90 = 255;
       for (let i = 255; i >= lowMin; i--) { a2 += hist[i]; if (a2 >= tot * 0.1) { p90 = i; break; } }
-      hi = Math.min(60, Math.max(22, p90 * 0.33));
     }
-    const lo = Math.max(lowMin, 0.55 * hi);
-    return { lo, hi: Math.max(hi, lo + 6) };
+    return thresholdsFrom(this.thr, lowMin, p90);
   }
 
   // 答案区：低阈值连通、高阈值确认（滞后阈值）
@@ -534,7 +550,7 @@ export class Grader {
     for (let i = 0; i < n; i++) {
       const r = find(i);
       let ci = map[r];
-      if (ci < 0) { ci = map[r] = comps.length; comps.push({ id: ci, x0: 1e9, x1: -1, y0: 1e9, y1: -1, area: 0, rs: 0, rn: 0, mx: 0, cy0: -1e9, cy1: 1e9 }); }
+      if (ci < 0) { ci = map[r] = comps.length; comps.push({ id: ci, x0: 1e9, x1: -1, y0: 1e9, y1: -1, area: 0, rs: 0, rn: 0, mx: 0, cy0: -Infinity, cy1: Infinity }); }
       id[i] = ci;
       const C = comps[ci];
       if (rx0[i] < C.x0) C.x0 = rx0[i];
@@ -560,7 +576,7 @@ export class Grader {
     if (!comps.length) return null;
     const Hr = roi.H;
     const P = new Float32Array(Hr);
-    for (const c of comps) this.forRuns({ c, cx0: -1e9, cx1: 1e9 }, (x0, x1, y) => { P[y] += x1 - x0; });
+    for (const c of comps) this.forRuns(piece(c, -1e9, 1e9, 0, 0, 0, undefined), (x0, x1, y) => { P[y] += x1 - x0; });
     const S = new Float32Array(Hr);
     for (let y = 0; y < Hr; y++) S[y] = (P[y] + (y > 0 ? P[y - 1] : 0) + (y + 1 < Hr ? P[y + 1] : 0)) / 3;
     const thr = 0.5;
@@ -618,7 +634,7 @@ export class Grader {
   // 连通域按行裁剪成一个“虚拟连通域”（共用行程）
   clipComp(c, a, b, id) {
     const v = { ...c, id, cy0: Math.max(c.cy0, a), cy1: Math.min(c.cy1, b), x0: 1e9, x1: -1, y0: 1e9, y1: -1, area: 0 };
-    this.forRuns({ c: v, cx0: -1e9, cx1: 1e9 }, (x0, x1, y) => {
+    this.forRuns(piece(v, -1e9, 1e9, 0, 0, 0, undefined), (x0, x1, y) => {
       if (x0 < v.x0) v.x0 = x0; if (x1 > v.x1) v.x1 = x1; if (y < v.y0) v.y0 = y; if (y + 1 > v.y1) v.y1 = y + 1; v.area += x1 - x0;
     });
     return v.area >= 3 ? v : null;
@@ -655,7 +671,7 @@ export class Grader {
 
   // ---------------- 切分 + 识别 ----------------
   buildPrims(roi, comps, mode) {
-    if (!comps.length) return { prims: [], Hb: HN };
+    if (!comps.length) return { prims: objArray(), Hb: HN };
     const cs = comps.slice().sort((p, q) => p.x0 - q.x0);
     // 水平重叠过半的合成一个“基元”（二、三、六的点、断笔……）
     const par = cs.map((_, i) => i);
@@ -669,9 +685,9 @@ export class Grader {
     const groups = new Map();
     cs.forEach((c, i) => { const r = f(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(c); });
     let prims = [...groups.values()].map(g => ({
-      pieces: g.map(c => ({ c, cx0: -1e9, cx1: 1e9 })),
+      pieces: g.map(c => piece(c, -1e9, 1e9, 0, 0, 0, undefined)),
       x0: Math.min(...g.map(c => c.x0)), x1: Math.max(...g.map(c => c.x1)),
-      y0: Math.min(...g.map(c => c.y0)), y1: Math.max(...g.map(c => c.y1)),
+      y0: Math.min(...g.map(c => c.y0)), y1: Math.max(...g.map(c => c.y1)), split: false,
     })).sort((p, q) => p.x0 - q.x0);
     const hs = prims.map(p => p.y1 - p.y0).sort((a, b) => a - b);
     let Hb = hs[Math.min(hs.length - 1, Math.floor(hs.length * 0.8))];
@@ -740,8 +756,8 @@ export class Grader {
         const Q = { pieces: [], x0: 1e9, x1: -1, y0: 1e9, y1: -1, split: true };
         for (const pc of p.pieces) {
           // 只有整块都在原来范围内的连通域才需要裁；把父块的边界和新斜线组合起来
-          Q.pieces.push({ c: pc.c, cx0: L.c > -1e8 ? L.c : pc.cx0, s0: L.c > -1e8 ? L.s : (pc.s0 || 0),
-            cx1: R.c < 1e8 ? R.c : pc.cx1, s1: R.c < 1e8 ? R.s : (pc.s1 || 0), yr: ym });
+          Q.pieces.push(piece(pc.c, L.c > -1e8 ? L.c : pc.cx0, R.c < 1e8 ? R.c : pc.cx1,
+            L.c > -1e8 ? L.s : (pc.s0 || 0), R.c < 1e8 ? R.s : (pc.s1 || 0), ym, undefined));
         }
         let has = false;
         for (const pc of Q.pieces) this.forRuns(pc, (x0, x1, y) => {
@@ -787,7 +803,7 @@ export class Grader {
       for (let t = 0; t + 1 < bounds.length; t++) {
         const a = bounds[t], b = bounds[t + 1];
         const Q = { pieces: [], x0: a, x1: b, y0: 1e9, y1: -1, split: true };
-        for (const pc of p.pieces) if (pc.c.x1 > a && pc.c.x0 < b) Q.pieces.push({ c: pc.c, cx0: Math.max(pc.cx0, a), cx1: Math.min(pc.cx1, b) });
+        for (const pc of p.pieces) if (pc.c.x1 > a && pc.c.x0 < b) Q.pieces.push(piece(pc.c, Math.max(pc.cx0, a), Math.min(pc.cx1, b), 0, 0, 0, undefined));
         for (const pc of Q.pieces) this.forRuns(pc, (x0, x1, y) => { if (y < Q.y0) Q.y0 = y; if (y + 1 > Q.y1) Q.y1 = y + 1; });
         if (Q.y1 > 0) out.push(Q);
       }
@@ -869,12 +885,36 @@ export class Grader {
     return cands;
   }
 
+  // 把若干块（piece）的行程按 forRuns 同样的规则裁好，依次写进 this.seg：[x0, x1, y, x0, x1, y, ...]，返回写了几个数
+  gatherRuns(pieces) {
+    const { rx0, rx1, ry, rorder } = this;
+    let seg = this.seg, n = 0;
+    for (let p = 0; p < pieces.length; p++) {
+      const pc = pieces[p];
+      const C = pc.c, cy0 = C.cy0, cy1 = C.cy1;
+      const s0 = pc.s0 || 0, s1 = pc.s1 || 0, yr = pc.yr || 0;
+      if (n + 3 * C.rn > seg.length) { const t = new Int32Array(Math.max(seg.length * 2, n + 3 * C.rn)); t.set(seg.subarray(0, n)); seg = this.seg = t; }
+      for (let k = C.rs, e = C.rs + C.rn; k < e; k++) {
+        const i = rorder[k];
+        const y = ry[i];
+        if (y < cy0 || y >= cy1) continue;
+        const lo = s0 ? Math.round(pc.cx0 + s0 * (y - yr)) : pc.cx0;
+        const hi = s1 ? Math.round(pc.cx1 + s1 * (y - yr)) : pc.cx1;
+        const x0 = Math.max(rx0[i], lo), x1 = Math.min(rx1[i], hi);
+        if (x1 > x0) { seg[n] = x0; seg[n + 1] = x1; seg[n + 2] = y; n += 3; }
+      }
+    }
+    return n;
+  }
+
   classify(pieces, mode) {
-    // 1) 外接框
+    // 1) 外接框（行程先收集到复用的整数数组里：不用回调、不分配内存，比遍历两遍 forRuns 快）
+    const n3 = this.gatherRuns(pieces), seg = this.seg;
     let bx0 = 1e9, bx1 = -1, by0 = 1e9, by1 = -1;
-    for (const pc of pieces) this.forRuns(pc, (x0, x1, y) => {
+    for (let k = 0; k < n3; k += 3) {
+      const x0 = seg[k], x1 = seg[k + 1], y = seg[k + 2];
       if (x0 < bx0) bx0 = x0; if (x1 > bx1) bx1 = x1; if (y < by0) by0 = y; if (y + 1 > by1) by1 = y + 1;
-    });
+    }
     const bw = bx1 - bx0, bh = by1 - by0;
     const logp = new Float32Array(27);
     if (bw <= 0 || bh <= 0 || bw > 256 || bh > 256) { logp.fill(-20); return logp; }
@@ -882,7 +922,7 @@ export class Grader {
     const clf = isPrint(mode) ? this.clfPrint : this.clfHand;
     const crop = clf.crop;
     crop.fill(0, 0, bw * bh);
-    for (const pc of pieces) this.forRuns(pc, (x0, x1, y) => { crop.fill(1, (y - by0) * bw + x0 - bx0, (y - by0) * bw + x1 - bx0); });
+    for (let k = 0; k < n3; k += 3) { const r = (seg[k + 2] - by0) * bw - bx0; crop.fill(1, r + seg[k], r + seg[k + 1]); }
     // 3) 与训练完全一致的归一化（在 WASM 里做）：等比缩进 20 框，48x48 子采样双线性，再 2x2 平均成 24x24
     const out = clf.runCrop(bw, bh);
     if (this.debugCrops) this.debugCrops.push({ inp: Array.from(clf.input), out: Array.from(out).slice(0, 27), bw, bh });
@@ -1043,12 +1083,51 @@ function groupBy(cands, n) {
   return g;
 }
 
+// 灰度图缩放 + 旋转（最近邻，空白处填纸色），只给预热造变体用
+export function transformGray(src, scale, deg) {
+  const W = Math.round(src.w * scale), H = Math.round(src.h * scale);
+  const out = new Uint8Array(W * H).fill(235);
+  const c = Math.cos(deg * Math.PI / 180), sn = Math.sin(deg * Math.PI / 180);
+  const cx = W / 2, cy = H / 2, sx0 = src.w / 2, sy0 = src.h / 2, inv = 1 / scale;
+  for (let y = 0; y < H; y++) {
+    const dy = y - cy;
+    for (let x = 0; x < W; x++) {
+      const dx = x - cx;
+      const sx = Math.round((c * dx + sn * dy) * inv + sx0), sy = Math.round((-sn * dx + c * dy) * inv + sy0);
+      if (sx >= 0 && sy >= 0 && sx < src.w && sy < src.h) out[y * W + x] = src.gray[sy * src.w + sx];
+    }
+  }
+  return { gray: out, w: W, h: H };
+}
+
+// 空的“对象数组”：字面量 [] 在 V8 里是“小整数数组”，和平时装对象的数组结构不同，
+// 传给已优化的 freeDecode 等函数会让它们作废重编（遇到未作答的题时）
+function objArray() { const a = [null]; a.pop(); return a; }
+
+// thresholdRows 的最后几步单独放一个小函数：阈值有时是整数有时是小数，放在大循环函数里时，
+// V8 在循环中途编译（OSR）会一直按整数优化 lo + 6，一张新照片要反复作废重编几十次。
+// 结果写进一个字段一开始就是小数的复用对象（调用方立刻解构，复用安全）
+function thresholdsFrom(r, lowMin, p90) {
+  const hi = p90 >= 0 ? Math.min(60, Math.max(22, p90 * 0.33)) : 40;
+  const lo = Math.max(lowMin, 0.55 * hi);
+  r.lo = lo; r.hi = Math.max(hi, lo + 6);
+  return r;
+}
+// 先让 V8 看到小数和整数两种 lo：否则最早几次碰巧都是整数时，它会按整数加法优化 lo + 6，
+// 之后每遇到小数阈值都 deopt 一次，而且那份优化代码不会作废（实测一张新照片里能反复 40 多次）。
+// V8 要等函数被调用若干次后才开始记录类型反馈，所以要调够次数
+{ const t = { lo: 0.5, hi: 0.5 }; for (let i = 0; i < 64; i++) thresholdsFrom(t, i & 1 ? 40 : 18, i & 2 ? 100 : -1); }
+
+// “块”= 一个连通域被左右边界（可以是斜线）裁出的一部分。所有块都用这同一种形状创建：
+// 形状不一样时，V8 遇到没见过的那种就会把已经优化好的函数作废重编（新照片的前几题会慢到 4ms）
+function piece(c, cx0, cx1, s0, s1, yr, yr1) { return { c, cx0, cx1, s0, s1, yr, yr1 }; }
+
 function mergePieces(prims, i, j) {
   const m = new Map();
   for (let t = i; t <= j; t++) for (const pc of prims[t].pieces) {
     const e = m.get(pc.c.id);
     if (e) { e.cx1 = pc.cx1; e.s1 = pc.s1 || 0; e.yr1 = pc.yr; }
-    else m.set(pc.c.id, { c: pc.c, cx0: pc.cx0, cx1: pc.cx1, s0: pc.s0 || 0, s1: pc.s1 || 0, yr: pc.yr || 0, yr1: pc.yr });
+    else m.set(pc.c.id, piece(pc.c, pc.cx0, pc.cx1, pc.s0 || 0, pc.s1 || 0, pc.yr || 0, pc.yr));
   }
   // 两条边界的参考行可能不同，统一换算到左边界的参考行
   for (const e of m.values()) if (e.s1 && e.yr1 !== undefined && e.yr1 !== e.yr) { e.cx1 += e.s1 * (e.yr - e.yr1); }

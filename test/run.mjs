@@ -33,12 +33,16 @@ const gopts = optArg ? JSON.parse(optArg.slice(7)) : {};
 if (tauArg) gopts.tau = +tauArg.split('=')[1];
 const grader = new Grader(clf, gopts);
 const files = fs.readdirSync(dir).filter(f => f.endsWith('.pgm')).sort();
-// 和网页里一样：先拿一张真实照片热身（网页用内置示例图），让 JIT 编译好再计时
-{ const s0 = files.length ? readPGM(path.join(dir, files[0])) : null; grader.warmup(s0 && { gray: s0.data, w: s0.w, h: s0.h }); }
+// 和网页里一样预热：网页用内置示例图（就是 pages 里的 page_1_012）和它的两个变体
+{
+  const f0 = files.includes('page_1_012.pgm') ? 'page_1_012.pgm' : files[0];
+  const s0 = f0 ? readPGM(path.join(dir, f0)) : null;
+  grader.warmup(s0 && { gray: s0.data, w: s0.w, h: s0.h });
+}
 console.log('推理后端:', clf.kind);
 
 const S = { gt: 0, found: 0, typeOk: 0, qOk: 0, verdictOk: 0, TA: 0, TR: 0, FA: 0, FR: 0, extra: 0, byType: {} };
-const times = [], pageTimes = [], calls = [], cpus = [], slow = [];
+const times = [], pageTimes = [], calls = [], cpus = [], slow = [], firstTimes = [];
 const fails = [];
 const margins = { good: [], bad: [] };
 const featRows = [];
@@ -47,6 +51,7 @@ for (const f of files) {
   const gt = JSON.parse(fs.readFileSync(path.join(dir, f.replace('.pgm', '.json')), 'utf8'));
   const r = grader.gradePage(img.data, img.w, img.h);
   pageTimes.push(r.pageMs);
+  for (const q of r.questions) firstTimes.push(q.ms);        // 每题第一次判的耗时（用户拍完照真正等的就是它）
   // 计时：每题重复 5 次取最短墙钟时间（机器忙时被抢占的那几次不算），另记 CPU 时间
   const page = grader.preparePage(img.data, img.w, img.h);
   for (const q of r.questions) {
@@ -103,6 +108,10 @@ console.log(`  对→判对 ${S.TA}  错→判错 ${S.TR}  错→误判对 ${S.F
 for (const [t, v] of Object.entries(S.byType)) console.log(`  ${t} 题型: ${v.ok}/${v.n}`);
 console.log(`每题 CPU 时间(ms): 平均 ${mean(cpus).toFixed(3)}`);
 console.log(`每题耗时(ms, 5次取最短): 平均 ${mean(times).toFixed(3)}  中位 ${pct(0.5)}  p95 ${pct(0.95)}  最大 ${times.at(-1)?.toFixed(3)}   平均网络调用 ${mean(calls).toFixed(1)} 次/题`);
+{
+  const f = [...firstTimes].sort((a, b) => a - b), fp = p => f[Math.min(f.length - 1, Math.floor(f.length * p))]?.toFixed(3);
+  console.log(`每题耗时(ms, 第一次判): 平均 ${mean(f).toFixed(3)}  中位 ${fp(0.5)}  p95 ${fp(0.95)}  最大 ${f.at(-1)?.toFixed(3)}   超过 2ms 的 ${f.filter(v => v > 2).length}/${f.length} 题`);
+}
 if (args.includes('--slow')) console.log('最慢:', slow.sort((a, b) => b[0] - a[0]).slice(0, 8).map(x => x.map(v => typeof v === 'number' ? +v.toFixed(2) : v).join(' ')).join('\n  '));
 console.log(`整页预处理(ms): 平均 ${mean(pageTimes).toFixed(1)}`);
 const q = (a, p) => { a = a.slice().sort((x, y) => x - y); return a.length ? a[Math.min(a.length - 1, Math.floor(a.length * p))].toFixed(2) : '-'; };
