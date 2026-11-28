@@ -1,0 +1,15 @@
+data/
+test/pages/
+test/fit/
+test/feats*.json
+model/*/
+model/*_small.*
+model/hand2.*
+model/hand3.*
+model/print_s.*
+model/print_v2.*
+model/chars*.bin
+model/chars.pt
+node_modules/
+test/out/
+test/user/
