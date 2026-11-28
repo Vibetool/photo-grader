@@ -175,6 +175,7 @@ $('demo').addEventListener('click', async () => onImage(await demoBlob()));
 
 // ---------- 摄像头：一个按钮直接进入实时取景，按“拍下批改” ----------
 let stream = null, live = false, facing = 'environment';
+let camToken = 0;   // 每次打开/关闭都加一：等权限期间用户又点了关闭或重开，晚到的旧画面要丢掉并关掉
 
 function camUI() {
   const on = !!stream;
@@ -200,19 +201,26 @@ function camError(e) {
 async function startCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('busy').textContent = camError(null); return; }
   stopCamera();
+  const my = ++camToken;
   $('busy').textContent = '正在打开摄像头…';
+  let s;
   try {
     // 要尽量高的分辨率：整页作业里的字只有几十个像素高
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
+      s = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: { ideal: facing }, width: { ideal: 3840 }, height: { ideal: 2160 } },
       });
     } catch (e) {
-      if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) throw e;
-      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing } });  // 个别机型不接受分辨率约束
+      if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') || my !== camToken) throw e;
+      s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing } });  // 个别机型不接受分辨率约束
     }
-  } catch (e) { stream = null; console.warn(e); $('busy').textContent = camError(e); camUI(); return; }
+  } catch (e) {
+    if (my !== camToken) return;
+    console.warn(e); $('busy').textContent = camError(e); camUI(); return;
+  }
+  if (my !== camToken) { for (const t of s.getTracks()) t.stop(); return; }   // 等权限期间被关掉或重开了
+  stream = s;
   for (const t of stream.getVideoTracks()) t.addEventListener('ended', () => {
     if (!stream || !stream.getVideoTracks().includes(t)) return;
     stopCamera();
@@ -221,6 +229,7 @@ async function startCamera() {
   const v = $('video');
   v.srcObject = stream;
   try { await v.play(); } catch (e) { /* autoplay+muted 一般不会失败 */ }
+  if (my !== camToken) return;
   live = true;
   $('busy').textContent = '';
   camUI();
@@ -230,6 +239,7 @@ async function startCamera() {
 }
 
 function stopCamera() {
+  camToken++;
   if (stream) for (const t of stream.getTracks()) t.stop();
   stream = null; live = false;
   $('video').srcObject = null;
